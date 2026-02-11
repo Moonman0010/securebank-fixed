@@ -3,23 +3,44 @@ import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../trpc";
 import { db } from "@/lib/db";
 import { accounts, transactions } from "@/lib/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql, desc } from "drizzle-orm";
+import crypto from "crypto";
+import { luhnCheck, detectCardType, routingNumberChecksumOK, centsToUsdNumber } from "@/lib/validation";
 
 function generateAccountNumber(): string {
-  return Math.floor(Math.random() * 1000000000)
-    .toString()
-    .padStart(10, "0");
+  // SEC-302: use cryptographically strong random
+  const n = crypto.randomInt(0, 10_000_000_000); // 0..9999999999
+  return n.toString().padStart(10, "0");
 }
+
+const fundingSourceSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("card"),
+    cardNumber: z
+      .string()
+      .transform((v) => v.replace(/[\s-]/g, ""))
+      .refine((v) => /^\d{12,19}$/.test(v), "Card number must be 12-19 digits")
+      .refine((v) => luhnCheck(v), "Invalid card number")
+      .refine((v) => detectCardType(v) !== "unknown", "Unsupported card type"),
+  }),
+  z.object({
+    type: z.literal("bank"),
+    bankAccountNumber: z
+      .string()
+      .transform((v) => v.trim())
+      .refine((v) => /^\d{4,17}$/.test(v), "Bank account number must be 4-17 digits"),
+    routingNumber: z
+      .string()
+      .transform((v) => v.trim())
+      .refine((v) => /^\d{9}$/.test(v), "Routing number must be 9 digits")
+      .refine((v) => routingNumberChecksumOK(v), "Invalid routing number"),
+  }),
+]);
 
 export const accountRouter = router({
   createAccount: protectedProcedure
-    .input(
-      z.object({
-        accountType: z.enum(["checking", "savings"]),
-      })
-    )
+    .input(z.object({ accountType: z.enum(["checking", "savings"]) }))
     .mutation(async ({ input, ctx }) => {
-      // Check if user already has an account of this type
       const existingAccount = await db
         .select()
         .from(accounts)
@@ -27,156 +48,121 @@ export const accountRouter = router({
         .get();
 
       if (existingAccount) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: `You already have a ${input.accountType} account`,
-        });
+        throw new TRPCError({ code: "CONFLICT", message: `You already have a ${input.accountType} account` });
       }
 
-      let accountNumber;
-      let isUnique = false;
-
-      // Generate unique account number
-      while (!isUnique) {
+      let accountNumber = "";
+      for (let i = 0; i < 20; i++) {
         accountNumber = generateAccountNumber();
         const existing = await db.select().from(accounts).where(eq(accounts.accountNumber, accountNumber)).get();
-        isUnique = !existing;
+        if (!existing) break;
+        if (i === 19) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Failed to generate account number" });
       }
 
-      await db.insert(accounts).values({
-        userId: ctx.user.id,
-        accountNumber: accountNumber!,
-        accountType: input.accountType,
-        balance: 0,
-        status: "active",
-      });
-
-      // Fetch the created account
-      const account = await db.select().from(accounts).where(eq(accounts.accountNumber, accountNumber!)).get();
-
-      return (
-        account || {
-          id: 0,
+      const inserted = await db
+        .insert(accounts)
+        .values({
           userId: ctx.user.id,
-          accountNumber: accountNumber!,
+          accountNumber,
           accountType: input.accountType,
-          balance: 100,
-          status: "pending",
-          createdAt: new Date().toISOString(),
-        }
-      );
+          balance: 0,
+          status: "active",
+        })
+        .returning()
+        .get();
+
+      if (!inserted) {
+        // PERF-401: don't fabricate balances on failure
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Failed to create account" });
+      }
+
+      return inserted;
     }),
 
   getAccounts: protectedProcedure.query(async ({ ctx }) => {
-    const userAccounts = await db.select().from(accounts).where(eq(accounts.userId, ctx.user.id));
-
-    return userAccounts;
+    return db.select().from(accounts).where(eq(accounts.userId, ctx.user.id));
   }),
 
   fundAccount: protectedProcedure
     .input(
       z.object({
         accountId: z.number(),
-        amount: z.number().positive(),
-        fundingSource: z.object({
-          type: z.enum(["card", "bank"]),
-          accountNumber: z.string(),
-          routingNumber: z.string().optional(),
-        }),
+        // Accept dollars as number from the UI, but store cents in DB
+        amount: z.number().finite().refine((v) => v >= 0.01, "Amount must be at least $0.01"),
+        fundingSource: fundingSourceSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const amount = parseFloat(input.amount.toString());
+      const cents = Math.round(input.amount * 100);
+      if (cents <= 0) {
+        // VAL-205
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Amount must be at least $0.01" });
+      }
 
-      // Verify account belongs to user
       const account = await db
         .select()
         .from(accounts)
         .where(and(eq(accounts.id, input.accountId), eq(accounts.userId, ctx.user.id)))
         .get();
 
-      if (!account) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Account not found",
-        });
-      }
+      if (!account) throw new TRPCError({ code: "NOT_FOUND", message: "Account not found" });
+      if (account.status !== "active") throw new TRPCError({ code: "BAD_REQUEST", message: "Account is not active" });
 
-      if (account.status !== "active") {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Account is not active",
-        });
-      }
+      const description =
+        input.fundingSource.type === "card" ? `Funding from card (${detectCardType(input.fundingSource.cardNumber)})` : "Funding from bank transfer";
 
-      // Create transaction
-      await db.insert(transactions).values({
-        accountId: input.accountId,
-        type: "deposit",
-        amount,
-        description: `Funding from ${input.fundingSource.type}`,
-        status: "completed",
-        processedAt: new Date().toISOString(),
+      // PERF-406 + PERF-405: use integer cents and perform insert+balance update atomically
+      let insertedTx: any = null;
+      let newBalanceCents = 0;
+
+      db.transaction((tx) => {
+        insertedTx = tx
+          .insert(transactions)
+          .values({
+            accountId: input.accountId,
+            type: "deposit",
+            amount: cents,
+            description,
+            status: "completed",
+            processedAt: new Date().toISOString(),
+          })
+          .returning()
+          .get();
+
+        tx.update(accounts)
+          .set({ balance: sql`${accounts.balance} + ${cents}` })
+          .where(eq(accounts.id, input.accountId))
+          .run();
+
+        const updated = tx.select().from(accounts).where(eq(accounts.id, input.accountId)).get();
+        newBalanceCents = updated?.balance ?? 0;
       });
 
-      // Fetch the created transaction
-      const transaction = await db.select().from(transactions).orderBy(transactions.createdAt).limit(1).get();
-
-      // Update account balance
-      await db
-        .update(accounts)
-        .set({
-          balance: account.balance + amount,
-        })
-        .where(eq(accounts.id, input.accountId));
-
-      let finalBalance = account.balance;
-      for (let i = 0; i < 100; i++) {
-        finalBalance = finalBalance + amount / 100;
-      }
-
       return {
-        transaction,
-        newBalance: finalBalance, // This will be slightly off due to float precision
+        transaction: insertedTx,
+        newBalance: centsToUsdNumber(newBalanceCents),
       };
     }),
 
   getTransactions: protectedProcedure
-    .input(
-      z.object({
-        accountId: z.number(),
-      })
-    )
+    .input(z.object({ accountId: z.number() }))
     .query(async ({ input, ctx }) => {
-      // Verify account belongs to user
       const account = await db
         .select()
         .from(accounts)
         .where(and(eq(accounts.id, input.accountId), eq(accounts.userId, ctx.user.id)))
         .get();
 
-      if (!account) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Account not found",
-        });
-      }
+      if (!account) throw new TRPCError({ code: "NOT_FOUND", message: "Account not found" });
 
+      // PERF-404: stable deterministic sorting
       const accountTransactions = await db
         .select()
         .from(transactions)
-        .where(eq(transactions.accountId, input.accountId));
+        .where(eq(transactions.accountId, input.accountId))
+        .orderBy(desc(transactions.createdAt), desc(transactions.id));
 
-      const enrichedTransactions = [];
-      for (const transaction of accountTransactions) {
-        const accountDetails = await db.select().from(accounts).where(eq(accounts.id, transaction.accountId)).get();
-
-        enrichedTransactions.push({
-          ...transaction,
-          accountType: accountDetails?.accountType,
-        });
-      }
-
-      return enrichedTransactions;
+      // PERF-407: avoid N+1 query (accountType is same for all)
+      return accountTransactions.map((t) => ({ ...t, accountType: account.accountType }));
     }),
 });

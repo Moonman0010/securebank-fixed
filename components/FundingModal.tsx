@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { trpc } from "@/lib/trpc/client";
+import { detectCardType, luhnCheck, parseUsdToCents, routingNumberChecksumOK } from "@/lib/validation";
 
 interface FundingModalProps {
   accountId: number;
@@ -19,15 +20,15 @@ type FundingFormData = {
 
 export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProps) {
   const [error, setError] = useState("");
+  const utils = trpc.useUtils();
+
   const {
     register,
     handleSubmit,
     watch,
     formState: { errors },
   } = useForm<FundingFormData>({
-    defaultValues: {
-      fundingType: "card",
-    },
+    defaultValues: { fundingType: "card" },
   });
 
   const fundingType = watch("fundingType");
@@ -37,17 +38,26 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
     setError("");
 
     try {
-      const amount = parseFloat(data.amount);
+      const cents = parseUsdToCents(data.amount);
+      if (cents === null || cents <= 0) {
+        setError("Please enter a valid amount of at least $0.01");
+        return;
+      }
+
+      const amount = cents / 100;
 
       await fundAccountMutation.mutateAsync({
         accountId,
         amount,
-        fundingSource: {
-          type: data.fundingType,
-          accountNumber: data.accountNumber,
-          routingNumber: data.routingNumber,
-        },
+        fundingSource:
+          data.fundingType === "card"
+            ? { type: "card", cardNumber: data.accountNumber }
+            : { type: "bank", bankAccountNumber: data.accountNumber, routingNumber: data.routingNumber ?? "" },
       });
+
+      // Ensure UI updates even if the transaction list is currently visible
+      await utils.account.getTransactions.invalidate({ accountId });
+      await utils.account.getAccounts.invalidate();
 
       onSuccess();
     } catch (err: any) {
@@ -71,16 +81,16 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
                 {...register("amount", {
                   required: "Amount is required",
                   pattern: {
-                    value: /^\d+\.?\d{0,2}$/,
+                    // No multiple leading zeros, max 2 decimals
+                    value: /^(0|[1-9]\d*)(\.\d{0,2})?$/,
                     message: "Invalid amount format",
                   },
-                  min: {
-                    value: 0.0,
-                    message: "Amount must be at least $0.01",
-                  },
-                  max: {
-                    value: 10000,
-                    message: "Amount cannot exceed $10,000",
+                  validate: (v) => {
+                    const cents = parseUsdToCents(v);
+                    if (cents === null) return "Invalid amount";
+                    if (cents <= 0) return "Amount must be at least $0.01";
+                    if (cents > 1_000_000) return "Amount cannot exceed $10,000";
+                    return true;
                   },
                 })}
                 type="text"
@@ -112,20 +122,21 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
             <input
               {...register("accountNumber", {
                 required: `${fundingType === "card" ? "Card" : "Account"} number is required`,
-                pattern: {
-                  value: fundingType === "card" ? /^\d{16}$/ : /^\d+$/,
-                  message: fundingType === "card" ? "Card number must be 16 digits" : "Invalid account number",
-                },
-                validate: {
-                  validCard: (value) => {
-                    if (fundingType !== "card") return true;
-                    return value.startsWith("4") || value.startsWith("5") || "Invalid card number";
-                  },
+                validate: (value) => {
+                  const cleaned = value.replace(/[\s-]/g, "");
+                  if (fundingType === "card") {
+                    if (!/^\d{12,19}$/.test(cleaned)) return "Card number must be 12-19 digits";
+                    if (!luhnCheck(cleaned)) return "Invalid card number";
+                    if (detectCardType(cleaned) === "unknown") return "Unsupported card type";
+                    return true;
+                  }
+                  if (!/^\d{4,17}$/.test(cleaned)) return "Bank account number must be 4-17 digits";
+                  return true;
                 },
               })}
               type="text"
               className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border"
-              placeholder={fundingType === "card" ? "1234567812345678" : "123456789"}
+              placeholder={fundingType === "card" ? "1234 5678 1234 5678" : "123456789"}
             />
             {errors.accountNumber && <p className="mt-1 text-sm text-red-600">{errors.accountNumber.message}</p>}
           </div>
@@ -136,9 +147,11 @@ export function FundingModal({ accountId, onClose, onSuccess }: FundingModalProp
               <input
                 {...register("routingNumber", {
                   required: "Routing number is required",
-                  pattern: {
-                    value: /^\d{9}$/,
-                    message: "Routing number must be 9 digits",
+                  validate: (v) => {
+                    const cleaned = (v ?? "").trim();
+                    if (!/^\d{9}$/.test(cleaned)) return "Routing number must be 9 digits";
+                    if (!routingNumberChecksumOK(cleaned)) return "Invalid routing number";
+                    return true;
                   },
                 })}
                 type="text"

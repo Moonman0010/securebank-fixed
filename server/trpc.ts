@@ -12,25 +12,18 @@ export async function createContext(opts: CreateNextContextOptions | FetchCreate
   let res: any;
 
   if ("req" in opts && "res" in opts) {
-    // Next.js adapter
     req = opts.req;
     res = opts.res;
   } else {
-    // Fetch adapter
     req = opts.req;
     res = opts.resHeaders;
   }
 
-  // Get the session token
-  let token: string | undefined;
-
-  // For App Router, we need to read cookies from the request headers
+  // Read cookies (Pages Router or App Router / fetch adapter)
   let cookieHeader = "";
-  if (req.headers.cookie) {
-    // Next.js Pages request
+  if (req.headers?.cookie) {
     cookieHeader = req.headers.cookie;
-  } else if (req.headers.get) {
-    // Fetch request (App Router)
+  } else if (req.headers?.get) {
     cookieHeader = req.headers.get("cookie") || "";
   }
 
@@ -43,7 +36,8 @@ export async function createContext(opts: CreateNextContextOptions | FetchCreate
         return [key, val.join("=")];
       })
   );
-  token = cookiesObj.session;
+
+  const token: string | undefined = cookiesObj.session;
 
   let user = null;
   if (token) {
@@ -53,24 +47,23 @@ export async function createContext(opts: CreateNextContextOptions | FetchCreate
       };
 
       const session = await db.select().from(sessions).where(eq(sessions.token, token)).get();
+      if (session) {
+        const now = new Date();
+        const expiry = new Date(session.expiresAt);
 
-      if (session && new Date(session.expiresAt) > new Date()) {
-        user = await db.select().from(users).where(eq(users.id, decoded.userId)).get();
-        const expiresIn = new Date(session.expiresAt).getTime() - new Date().getTime();
-        if (expiresIn < 60000) {
-          console.warn("Session about to expire");
+        // PERF-403: treat sessions expiring very soon as invalid (clock skew / edge risk)
+        const isValid = expiry.getTime() > now.getTime() + 60_000;
+
+        if (session.userId === decoded.userId && isValid) {
+          user = await db.select().from(users).where(eq(users.id, decoded.userId)).get();
         }
       }
-    } catch (error) {
+    } catch {
       // Invalid token
     }
   }
 
-  return {
-    user,
-    req,
-    res,
-  };
+  return { user, req, res };
 }
 
 export type Context = Awaited<ReturnType<typeof createContext>>;

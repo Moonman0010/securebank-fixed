@@ -25,21 +25,21 @@ export default function DashboardPage() {
     return new Intl.NumberFormat("en-US", {
       style: "currency",
       currency: "USD",
-    }).format(amount);
+    }).format(amount/100);
   };
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <nav className="bg-white shadow">
+    <div className="min-h-screen bg-background text-foreground">
+      <nav className="bg-card border-b border-border shadow">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between h-16">
             <div className="flex items-center">
-              <h1 className="text-xl font-semibold">SecureBank Dashboard</h1>
+              <h1 className="text-xl font-semibold text-foreground">SecureBank Dashboard</h1>
             </div>
             <div className="flex items-center">
               <button
                 onClick={handleLogout}
-                className="ml-4 px-4 py-2 text-sm font-medium text-gray-700 hover:text-gray-900"
+                className="ml-4 px-4 py-2 text-sm font-medium text-foreground/70 hover:text-foreground transition"
               >
                 Sign Out
               </button>
@@ -51,38 +51,46 @@ export default function DashboardPage() {
       <main className="max-w-7xl mx-auto py-6 sm:px-6 lg:px-8">
         <div className="px-4 py-6 sm:px-0">
           <div className="mb-6">
-            <h2 className="text-2xl font-bold text-gray-900 mb-4">Your Accounts</h2>
+            <h2 className="text-2xl font-bold text-foreground mb-4">Your Accounts</h2>
 
             {accounts && accounts.length > 0 ? (
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                 {accounts.map((account) => (
                   <div
                     key={account.id}
-                    className="bg-white overflow-hidden shadow rounded-lg cursor-pointer hover:shadow-lg transition"
+                    className="bg-card border border-border overflow-hidden shadow rounded-lg cursor-pointer hover:shadow-lg transition"
                     onClick={() => setSelectedAccountId(account.id)}
                   >
                     <div className="px-4 py-5 sm:p-6">
-                      <dt className="text-sm font-medium text-gray-500 truncate">
+                      <dt className="text-sm font-medium text-foreground/60 truncate">
                         {account.accountType.charAt(0).toUpperCase() + account.accountType.slice(1)} Account
                       </dt>
-                      <dd className="mt-1 text-3xl font-semibold text-gray-900">{formatCurrency(account.balance)}</dd>
-                      <dd className="mt-1 text-sm text-gray-500">Account: ****{account.accountNumber.slice(-4)}</dd>
-                      <dd className="mt-1 text-sm text-gray-500">
+
+                      <dd className="mt-1 text-3xl font-semibold text-foreground">
+                        {formatCurrency(account.balance)}
+                      </dd>
+
+                      <dd className="mt-1 text-sm text-foreground/60">
+                        Account: ****{account.accountNumber.slice(-4)}
+                      </dd>
+
+                      <dd className="mt-1 text-sm text-foreground/60">
                         Status:{" "}
                         <span
                           className={`font-medium ${
-                            account.status === "active" ? "text-green-600" : "text-yellow-600"
+                            account.status === "active" ? "text-green-500" : "text-yellow-500"
                           }`}
                         >
                           {account.status}
                         </span>
                       </dd>
+
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
                           setFundingAccountId(account.id);
                         }}
-                        className="mt-4 w-full bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700"
+                        className="mt-4 w-full bg-blue-600 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-blue-700 transition"
                       >
                         Fund Account
                       </button>
@@ -91,14 +99,14 @@ export default function DashboardPage() {
                 ))}
               </div>
             ) : (
-              <div className="text-center py-12 bg-white rounded-lg shadow">
-                <p className="text-gray-500 mb-4">You don't have any accounts yet.</p>
+              <div className="text-center py-12 bg-card border border-border rounded-lg shadow">
+                <p className="text-foreground/60 mb-4">You don&apos;t have any accounts yet.</p>
               </div>
             )}
 
             <button
               onClick={() => setIsCreatingAccount(true)}
-              className="mt-4 bg-green-600 text-white px-6 py-2 rounded-md font-medium hover:bg-green-700"
+              className="mt-4 bg-green-600 text-white px-6 py-2 rounded-md font-medium hover:bg-green-700 transition"
             >
               Open New Account
             </button>
@@ -106,7 +114,7 @@ export default function DashboardPage() {
 
           {selectedAccountId && (
             <div className="mt-8">
-              <h3 className="text-xl font-bold text-gray-900 mb-4">Transaction History</h3>
+              <h3 className="text-xl font-bold text-foreground mb-4">Transaction History</h3>
               <TransactionList accountId={selectedAccountId} />
             </div>
           )}

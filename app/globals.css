@@ -1,9 +1,15 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: 248 250 252; /* slate-50 */
+  --foreground: 15 23 42;    /* slate-900 */
 }
+
+.dark {
+  --background: 2 6 23;      /* slate-950 */
+  --foreground: 241 245 249; /* slate-100 */
+}
+
 
 @theme inline {
   --color-background: var(--background);
@@ -23,4 +29,17 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* UI-101: Ensure form inputs remain readable in dark mode */
+input, textarea, select {
+  background-color: #ffffff;
+  color: #111827;
+}
+
+@media (prefers-color-scheme: dark) {
+  input, textarea, select {
+    background-color: #111827;
+    color: #f9fafb;
+  }
 }

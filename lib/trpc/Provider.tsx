@@ -10,11 +10,9 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
     () =>
       new QueryClient({
         defaultOptions: {
-          queries: {
-            staleTime: 60 * 1000,
-          },
+          queries: { staleTime: 60 * 1000 },
         },
-      })
+      }),
   );
 
   const [trpcClient] = useState(() =>
@@ -23,14 +21,21 @@ export function TRPCProvider({ children }: { children: React.ReactNode }) {
         httpBatchLink({
           url: "/api/trpc",
           fetch(url, options) {
-            return fetch(url, {
+            const body = options?.body;
+
+            const init: RequestInit = {
               ...options,
               credentials: "same-origin",
-            });
+              body: body instanceof Uint8Array
+                ? (body as unknown as BodyInit)
+                : (body as BodyInit | null | undefined),
+            };
+
+            return globalThis.fetch(url, init);
           },
         }),
       ],
-    })
+    }),
   );
 
   return (
